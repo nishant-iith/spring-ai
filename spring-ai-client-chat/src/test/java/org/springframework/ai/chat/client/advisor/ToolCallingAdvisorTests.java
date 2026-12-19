@@ -1053,6 +1053,58 @@ public class ToolCallingAdvisorTests {
 	}
 
 	@Test
+	void whenConversationHistoryDisabledThenAllSystemMessagesAreForwardedToNextRound() {
+		ToolCallingAdvisor advisor = ToolCallingAdvisor.builder()
+			.toolCallingManager(this.toolCallingManager)
+			.disableInternalConversationHistory()
+			.build();
+
+		List<Message> requestInstructions = List.of(new SystemMessage("static prompt"),
+				new SystemMessage("per request context"), new UserMessage("test message"));
+		ToolCallingChatOptions toolOptions = ToolCallingChatOptions.builder().build();
+		ChatClientRequest request = ChatClientRequest.builder()
+			.prompt(new Prompt(requestInstructions, toolOptions))
+			.build();
+		ChatClientResponse responseWithToolCall = createMockResponse(true);
+		ChatClientResponse finalResponse = createMockResponse(false);
+
+		// Capture the request passed to the terminal advisor on the second call
+		ChatClientRequest[] capturedRequest = new ChatClientRequest[1];
+		int[] callCount = { 0 };
+		CallAdvisor terminalAdvisor = new TerminalCallAdvisor((req, chain) -> {
+			callCount[0]++;
+			if (callCount[0] == 2) {
+				capturedRequest[0] = req;
+			}
+			return callCount[0] == 1 ? responseWithToolCall : finalResponse;
+		});
+
+		CallAdvisorChain realChain = DefaultAroundAdvisorChain.builder(ObservationRegistry.NOOP)
+			.pushAll(List.of(advisor, terminalAdvisor))
+			.build();
+
+		List<Message> conversationHistory = List.of(new UserMessage("test"),
+				AssistantMessage.builder().content("assistant response").build(),
+				ToolResponseMessage.builder().build());
+		ToolExecutionResult toolExecutionResult = ToolExecutionResult.builder()
+			.conversationHistory(conversationHistory)
+			.build();
+		when(this.toolCallingManager.executeToolCalls(any(Prompt.class), any(ChatResponse.class)))
+			.thenReturn(toolExecutionResult);
+
+		advisor.adviseCall(request, realChain);
+
+		assertThat(capturedRequest[0]).isNotNull();
+		List<Message> instructions = capturedRequest[0].prompt().getInstructions();
+		assertThat(instructions).hasSize(3);
+		assertThat(instructions.get(0)).isInstanceOf(SystemMessage.class);
+		assertThat(((SystemMessage) instructions.get(0)).getText()).isEqualTo("static prompt");
+		assertThat(instructions.get(1)).isInstanceOf(SystemMessage.class);
+		assertThat(((SystemMessage) instructions.get(1)).getText()).isEqualTo("per request context");
+		assertThat(instructions.get(2)).isInstanceOf(ToolResponseMessage.class);
+	}
+
+	@Test
 	void whenConversationHistoryDisabledThenExecuteToolCallsStillSeesFullTurnHistory() {
 		// Even though conversationHistoryEnabled(false) trims what's forwarded to the
 		// rest of the chain (verified by
