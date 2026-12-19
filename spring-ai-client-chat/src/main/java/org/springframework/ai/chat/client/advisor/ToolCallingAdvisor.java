@@ -16,6 +16,7 @@
 
 package org.springframework.ai.chat.client.advisor;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -33,6 +34,7 @@ import org.springframework.ai.chat.client.advisor.api.StreamAdvisorChain;
 import org.springframework.ai.chat.client.advisor.api.ToolAdvisor;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.part.MessagePart;
 import org.springframework.ai.chat.messages.part.ToolCallPart;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -247,6 +249,27 @@ public class ToolCallingAdvisor implements CallAdvisor, StreamAdvisor, ToolAdvis
 		return this.doFinalizeLoop(chatClientResponse, callAdvisorChain);
 	}
 
+	/**
+	 * Build the instructions for the next round of the tool calling loop when the
+	 * internal conversation history is disabled: every system message of the original
+	 * request, in their original order, followed by the last message of the history.
+	 * <p>
+	 * All system messages have to be forwarded, not just the first one, because system
+	 * messages are never stored in the conversation history. Dropping them loses any per
+	 * request context (for example a second system message carrying the current user) for
+	 * every round after the first tool call.
+	 * @param chatClientRequest the request of the current round
+	 * @param history the conversation history of this turn
+	 * @return the instructions to use for the next round
+	 */
+	private List<Message> systemMessagesAndLastHistoryMessage(ChatClientRequest chatClientRequest,
+			List<Message> history) {
+		List<Message> nextInstructions = new ArrayList<>(
+				chatClientRequest.prompt().getInstructions().stream().filter(SystemMessage.class::isInstance).toList());
+		nextInstructions.add(history.get(history.size() - 1));
+		return nextInstructions;
+	}
+
 	protected List<Message> doGetNextInstructionsForToolCall(ChatClientRequest chatClientRequest,
 			ChatClientResponse chatClientResponse, ToolExecutionResult toolExecutionResult) {
 
@@ -255,7 +278,7 @@ public class ToolCallingAdvisor implements CallAdvisor, StreamAdvisor, ToolAdvis
 			if (history.isEmpty()) {
 				return history;
 			}
-			return List.of(chatClientRequest.prompt().getSystemMessage(), history.get(history.size() - 1));
+			return systemMessagesAndLastHistoryMessage(chatClientRequest, history);
 		}
 
 		return toolExecutionResult.conversationHistory();
@@ -513,7 +536,7 @@ public class ToolCallingAdvisor implements CallAdvisor, StreamAdvisor, ToolAdvis
 			if (history.isEmpty()) {
 				return history;
 			}
-			return List.of(chatClientRequest.prompt().getSystemMessage(), history.get(history.size() - 1));
+			return systemMessagesAndLastHistoryMessage(chatClientRequest, history);
 		}
 
 		return toolExecutionResult.conversationHistory();
